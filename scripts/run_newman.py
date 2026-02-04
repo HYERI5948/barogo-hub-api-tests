@@ -27,8 +27,8 @@ os.environ['PYTHONUTF8'] = '1'
 os.environ['NODE_OPTIONS'] = '--no-deprecation'
 
 # Configuration
-DEFAULT_COLLECTION = r"./collections/barogo-hub-api.postman_collection.json"
-DEFAULT_ENVIRONMENT = r"./environments/qc.postman_environment.json"
+DEFAULT_COLLECTION = r"../collections/[MASTER] 바로고 API (ZOO - Hub API).postman_collection.json"
+DEFAULT_ENVIRONMENT = r"../environments/Barogo API (QC).postman_environment.json"
 
 # Slack 설정 import
 try:
@@ -248,14 +248,16 @@ def run_newman(collection_path: str, environment_path: str, report_dir: str,
     
     reporters = "cli,json,junit"
     newman_args = [
-        'newman', 'run', collection_path,
-        '-e', environment_path,
-        '-r', reporters,
-        '--reporter-json-export', json_path,
-        '--reporter-junit-export', junit_path,
-        '--timeout-request', '30000',
-        '--color', 'off'
-    ]
+            'node',
+            r'C:\Users\harry5948\AppData\Roaming\npm\node_modules\newman\bin\newman.js',
+            'run', collection_path,
+            '-e', environment_path,
+            '-r', reporters,
+            '--reporter-json-export', json_path,
+            '--reporter-junit-export', junit_path,
+            '--timeout-request', '30000',
+            '--color', 'auto'
+        ]
     
     if has_htmlextra:
         newman_args[5] = 'cli,json,junit,htmlextra'
@@ -274,21 +276,29 @@ def run_newman(collection_path: str, environment_path: str, report_dir: str,
     cli_path_map = {}
     
     try:
+        # Python을 unbuffered 모드로 
+        env = os.environ.copy()
+        env['PYTHONUNBUFFERED'] = '1'
+        
         process = subprocess.Popen(
             newman_args,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             encoding='utf-8',
-            errors='replace'
+            errors='replace',  
+            bufsize=1,
+            env=env
         )
-        
+
         with open(log_path, 'w', encoding='utf-8') as log_file:
-            for line in process.stdout:
-                print(line, end='')
+            for line in iter(process.stdout.readline, ''):
+                print(line, end='', flush=True)
                 log_file.write(line)
+                log_file.flush()
                 newman_output.append(line)
-                
+
+
                 # CLI 경로 파싱
                 match = re.search(r'inside (.+)', line)
                 if match:
@@ -298,7 +308,7 @@ def run_newman(collection_path: str, environment_path: str, report_dir: str,
                         request_name = path_parts[-1]
                         if request_name not in cli_path_map:
                             cli_path_map[request_name] = full_path
-        
+
         process.wait()
         exit_code = process.returncode
         
@@ -378,21 +388,19 @@ def run_newman(collection_path: str, environment_path: str, report_dir: str,
                     request_id = exec_data['item'].get('id')
                     request_failed = False
                     
-                    # 경로 매핑
+                    # 경로 매핑 - 우선순위 변경!
                     full_path = request_name
                     
-                    # 1순위: ID로 찾기
-                    if request_id and 'item' in collection_json:
+                    # 1순위: CLI 출력 (가장 정확함!)
+                    if request_name in cli_path_map:
+                        full_path = cli_path_map[request_name]
+                    # 2순위: ID로 찾기
+                    elif request_id and 'item' in collection_json:
                         found_path = get_request_path_by_id(collection_json['item'], request_id)
                         if found_path:
                             full_path = found_path
-                    
-                    # 2순위: CLI 출력
-                    if full_path == request_name and request_name in cli_path_map:
-                        full_path = cli_path_map[request_name]
-                    
                     # 3순위: 사전 매핑
-                    if full_path == request_name and request_name in request_paths:
+                    elif request_name in request_paths:
                         full_path = request_paths[request_name]
                     
                     # Request 에러 체크
@@ -510,6 +518,287 @@ def run_newman(collection_path: str, environment_path: str, report_dir: str,
         'max_response_time': max_response_time,
         'exit_code': exit_code
     }
+
+def generate_failure_html(results: dict, collection_name: str, report_dir: str) -> str:
+    """실패 케이스만 모아서 HTML 리포트 생성"""
+    
+    if not results['failure_listing_items']:
+        print_color("  No failures to report", Colors.GREEN)
+        return None
+    
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    
+    # 에러 타입별 카운트
+    error_types = {}
+    for item in results['failure_listing_items']:
+        error_type = item['errorType']
+        error_types[error_type] = error_types.get(error_type, 0) + 1
+    
+    # 필터 버튼 생성
+    filter_buttons = f'<button class="filter-btn active" onclick="filterByType(\'all\')">All ({results["failed"]})</button>\n'
+    for error_type, count in error_types.items():
+        filter_buttons += f'            <button class="filter-btn" onclick="filterByType(\'{error_type}\')">{error_type} ({count})</button>\n'
+    
+    # 실패 아이템 HTML 생성
+    failure_items_html = ""
+    for item in results['failure_listing_items']:
+        failure_items_html += f'''
+            <div class="failure-item" data-type="{item['errorType']}">
+                <div class="failure-header">
+                    <div class="failure-number">{item['number']}</div>
+                    <div class="failure-title">
+                        <strong>{item['assertionName']}</strong>
+                        <br>
+                        <span class="failure-type">{item['errorType']}</span>
+                    </div>
+                </div>
+                <div class="failure-body">
+                    <div class="error-message">{item['errorMessage']}</div>
+                    <div class="location">
+                        <strong>📍 Location:</strong><br>
+                        {item['requestPath']}
+                    </div>
+                </div>
+            </div>
+'''
+    
+    html_content = f'''<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>API Test Failure Report</title>
+    <style>
+        * {{
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }}
+        
+        body {{
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #1a1a1a;
+            color: #e0e0e0;
+            padding: 20px;
+        }}
+        
+        .container {{
+            max-width: 1400px;
+            margin: 0 auto;
+        }}
+        
+        .header {{
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            padding: 30px;
+            border-radius: 10px;
+            margin-bottom: 30px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+        }}
+        
+        .header h1 {{
+            font-size: 28px;
+            margin-bottom: 10px;
+        }}
+        
+        .stats {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 30px;
+        }}
+        
+        .stat-card {{
+            background: #2a2a2a;
+            padding: 20px;
+            border-radius: 8px;
+            border-left: 4px solid #667eea;
+        }}
+        
+        .stat-card h3 {{
+            font-size: 14px;
+            color: #999;
+            margin-bottom: 8px;
+        }}
+        
+        .stat-card .value {{
+            font-size: 24px;
+            font-weight: bold;
+            color: #fff;
+        }}
+        
+        .failure-item {{
+            background: #2a2a2a;
+            border-left: 4px solid #e74c3c;
+            margin-bottom: 15px;
+            border-radius: 8px;
+            overflow: hidden;
+            transition: transform 0.2s;
+        }}
+        
+        .failure-item:hover {{
+            transform: translateX(5px);
+        }}
+        
+        .failure-header {{
+            padding: 15px 20px;
+            background: #333;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }}
+        
+        .failure-number {{
+            background: #e74c3c;
+            color: white;
+            width: 35px;
+            height: 35px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            flex-shrink: 0;
+        }}
+        
+        .failure-title {{
+            flex: 1;
+        }}
+        
+        .failure-type {{
+            display: inline-block;
+            background: #e67e22;
+            color: white;
+            padding: 4px 12px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: bold;
+        }}
+        
+        .failure-body {{
+            padding: 20px;
+            border-top: 1px solid #444;
+        }}
+        
+        .error-message {{
+            background: #1a1a1a;
+            padding: 15px;
+            border-radius: 6px;
+            margin-bottom: 15px;
+            font-family: 'Courier New', monospace;
+            color: #ff6b6b;
+            font-size: 14px;
+        }}
+        
+        .location {{
+            color: #888;
+            font-size: 13px;
+            margin-top: 10px;
+        }}
+        
+        .location strong {{
+            color: #aaa;
+        }}
+        
+        .filter-buttons {{
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+        }}
+        
+        .filter-btn {{
+            padding: 8px 16px;
+            background: #2a2a2a;
+            border: 2px solid #444;
+            color: #e0e0e0;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: all 0.3s;
+        }}
+        
+        .filter-btn:hover {{
+            background: #3a3a3a;
+            border-color: #667eea;
+        }}
+        
+        .filter-btn.active {{
+            background: #667eea;
+            border-color: #667eea;
+            color: white;
+        }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🔴 API Test Failure Report</h1>
+            <p>{collection_name} - {timestamp}</p>
+        </div>
+        
+        <div class="stats">
+            <div class="stat-card">
+                <h3>Total Tests</h3>
+                <div class="value">{results['total']:,}</div>
+            </div>
+            <div class="stat-card">
+                <h3>Passed</h3>
+                <div class="value" style="color: #2ecc71;">{results['passed']:,}</div>
+            </div>
+            <div class="stat-card">
+                <h3>Failed</h3>
+                <div class="value" style="color: #e74c3c;">{results['failed']}</div>
+            </div>
+            <div class="stat-card">
+                <h3>Pass Rate</h3>
+                <div class="value">{results['pass_rate']}%</div>
+            </div>
+            <div class="stat-card">
+                <h3>Duration</h3>
+                <div class="value">{results['total_run_duration']}</div>
+            </div>
+        </div>
+        
+        <div class="filter-buttons">
+            {filter_buttons}
+        </div>
+        
+        <div id="failures">
+{failure_items_html}
+        </div>
+    </div>
+    
+    <script>
+        function filterByType(type) {{
+            const items = document.querySelectorAll('.failure-item');
+            const buttons = document.querySelectorAll('.filter-btn');
+            
+            buttons.forEach(btn => btn.classList.remove('active'));
+            event.target.classList.add('active');
+            
+            items.forEach(item => {{
+                if (type === 'all' || item.dataset.type === type) {{
+                    item.style.display = 'block';
+                }} else {{
+                    item.style.display = 'none';
+                }}
+            }});
+        }}
+    </script>
+</body>
+</html>
+'''
+    
+    # 파일 저장
+    failure_report_path = os.path.join(report_dir, f"failure_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.html")
+    try:
+        with open(failure_report_path, 'w', encoding='utf-8') as f:
+            f.write(html_content)
+        print_color(f"\n✅ Failure report: {failure_report_path}", Colors.GREEN)
+        return failure_report_path
+    except Exception as e:
+        print_color(f"\n❌ Failed to generate failure report: {e}", Colors.RED)
+        return None
 
 
 def send_slack_results(results: dict, collection_name: str):
@@ -648,6 +937,10 @@ def main():
     
     # Newman 실행
     results = run_newman(collection_path, environment_path, report_dir, collection_name, collection_json)
+    
+    # 실패 리포트 HTML 생성
+    if results['failed'] > 0:
+        generate_failure_html(results, collection_name, report_dir)
     
     # Slack 알림
     send_slack_results(results, collection_name)

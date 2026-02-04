@@ -140,3 +140,28 @@ vite.config.ts.timestamp-*
 
 # Slack credentials
 scripts/config.py
+
+# Python
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.pyc
+*.pyo
+
+# Test reports
+reports/
+**/reports/
+*.html
+!**/node_modules/**/*.html
+
+# Test files
+test_*.py
+**/test_*.py
+
+# Virtual environments
+venv/
+env/
+ENV/
